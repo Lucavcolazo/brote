@@ -214,13 +214,14 @@ export function createSupabaseApi(url: string, key: string): Api {
     },
 
     async listRedemptions() {
-      return check(
-        await sb
-          .from("redemptions")
-          .select("id, user_id, title, emoji, cost, status, created_at, fulfilled_at")
-          .order("created_at", { ascending: false })
-          .limit(50),
-      );
+      // Los pendientes no caducan: se traen todos, sin límite, hasta que se marquen cumplidos.
+      // De los cumplidos alcanza con los últimos (la Tienda muestra 10).
+      const cols = "id, user_id, title, emoji, cost, status, created_at, fulfilled_at";
+      const [pending, done] = await Promise.all([
+        sb.from("redemptions").select(cols).eq("status", "pendiente").order("created_at", { ascending: false }),
+        sb.from("redemptions").select(cols).eq("status", "cumplido").order("created_at", { ascending: false }).limit(50),
+      ]);
+      return [...check(pending), ...check(done)].sort((a, b) => b.created_at.localeCompare(a.created_at));
     },
 
     async fulfill(id) {
