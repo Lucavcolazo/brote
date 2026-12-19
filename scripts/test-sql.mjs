@@ -12,6 +12,7 @@ const tienda = readMigration("20261109000000_tienda_por_persona.sql");
 const extras = readMigration("20261110000000_margen_album_avisos.sql");
 const notas = readMigration("20261111000000_notas.sql");
 const reparar = readMigration("20261112000000_reparar_reglas.sql");
+const fallanLosDos = readMigration("20261113000000_sin_puntos_si_fallan_los_dos.sql");
 
 const stubs = `
 create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
@@ -68,6 +69,7 @@ await db.exec(tienda);
 await db.exec(extras);
 await db.exec(notas);
 await db.exec(reparar);
+await db.exec(fallanLosDos);
 ok(true, "migraciones aplicadas");
 
 const A = "00000000-0000-0000-0000-00000000000a";
@@ -158,9 +160,21 @@ ok(d1.length === 1 && d1[0].failed_name === "Giovanna" && d1[0].beneficiary_name
 const d1again = await all(`select * from public.srv_close_day(date '${today}' - 1)`);
 ok(d1again.length === 0, "cerrar el mismo día dos veces no duplica puntos");
 const d2 = await all(`select * from public.srv_close_day(date '${today}' - 2)`);
-ok(d2.length === 2, "anteayer: ninguno comió → un punto para cada uno");
+ok(d2.length === 0, "anteayer: ninguno comió → nadie suma");
 const d3 = await all(`select * from public.srv_close_day(date '${today}' - 3)`);
-ok(d3.length === 2, "comida rechazada no cuenta");
+ok(d3.length === 0, "comida rechazada no cuenta: fallaron los dos → nadie suma");
+// Más días para llegar a los saldos de la tienda: hoy-4 y hoy-5 cumple solo Giovanna, hoy-6 y hoy-7 solo Luca.
+await db.exec(`
+  insert into public.meals (user_id, couple_id, kind, photo_path, local_date) values
+    ('${B}', '${couple.id}', 'fruta', 'x/tmp4.jpg', date '${today}' - 4),
+    ('${B}', '${couple.id}', 'fruta', 'x/tmp5.jpg', date '${today}' - 5),
+    ('${A}', '${couple.id}', 'fruta', 'x/tmp6.jpg', date '${today}' - 6),
+    ('${A}', '${couple.id}', 'fruta', 'x/tmp7.jpg', date '${today}' - 7);
+`);
+const d4 = await all(`select * from public.srv_close_day(date '${today}' - 4)`);
+ok(d4.length === 1 && d4[0].failed_name === "Luca" && d4[0].beneficiary_name === "Giovanna", "hoy-4: solo Giovanna comió → +1 para Giovanna");
+for (const k of [5, 6, 7]) await all(`select * from public.srv_close_day(date '${today}' - ${k})`);
+await db.exec(`delete from public.meals where photo_path like 'x/tmp%'`);
 const d20 = await all(`select * from public.srv_close_day(date '${today}' - 20)`);
 ok(d20.length === 0, "días antes de unirse no cuentan");
 
@@ -282,7 +296,7 @@ ok(seenByC.length === 0, "C no ve fotos de la pareja");
 {
   const db2 = new PGlite();
   await db2.exec(stubs);
-  for (const m of [migration, reactions, tienda, extras, notas, reparar]) await db2.exec(m);
+  for (const m of [migration, reactions, tienda, extras, notas, reparar, fallanLosDos]) await db2.exec(m);
   await db2.exec(`insert into auth.users values ('${A}'), ('${B}')`);
   const as2 = async (user, sql, params) => {
     await db2.exec(`set role authenticated; select set_config('request.jwt.claim.sub', '${user}', false);`);
@@ -299,8 +313,10 @@ ok(seenByC.length === 0, "C no ve fotos de la pareja");
   await as2(A, `select public.review_exam($1, 'ok')`, [ex.id]);
   const pts = (await db2.query(`select user_id from public.point_events where exam_id = $1`, [ex.id])).rows;
   ok(pts.length === 1 && pts[0].user_id === B, "sin la migración de reglas + reparación: aprobar una nota anda");
+  await db2.exec(`insert into public.meals (user_id, couple_id, kind, photo_path, local_date)
+    select '${A}', couple_id, 'fruta', 'x/y.jpg', private.local_today() - 1 from public.profiles where id = '${A}'`);
   const closed = (await db2.query(`select * from public.srv_close_day(private.local_today() - 1)`)).rows;
-  ok(closed.length === 2, "sin la migración de reglas + reparación: el cierre del día anda");
+  ok(closed.length === 1, "sin la migración de reglas + reparación: el cierre del día anda");
   ok((await db2.query(`select private.grace_hour() as h`)).rows[0].h === 8, "la reparación deja el cierre a las 8:00");
 }
 
